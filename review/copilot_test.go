@@ -1,10 +1,13 @@
 package review
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestSplitClassifyInput(t *testing.T) {
@@ -220,4 +223,51 @@ func TestNewCopilotClient(t *testing.T) {
 	if client := newCopilotClient("/nonexistent/copilot"); client == nil {
 		t.Fatal("newCopilotClient returned nil")
 	}
+}
+
+func TestWaitUntilDone(t *testing.T) {
+	blockUntilCanceled := func(ctx context.Context) error {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+
+	t.Run("completion during a pending probe wins", func(t *testing.T) {
+		done := make(chan struct{})
+		probing := make(chan struct{})
+		go func() {
+			<-probing
+			close(done)
+		}()
+		probe := func(ctx context.Context) error {
+			close(probing)
+			return blockUntilCanceled(ctx)
+		}
+		if err := waitUntilDone(context.Background(), done, probe, time.Millisecond, time.Minute); err != nil {
+			t.Fatalf("got %v, want nil", err)
+		}
+	})
+
+	t.Run("probe timeout is reported when classification never completes", func(t *testing.T) {
+		err := waitUntilDone(context.Background(), make(chan struct{}), blockUntilCanceled, time.Millisecond, 10*time.Millisecond)
+		if !errors.Is(err, errLivenessProbe) {
+			t.Fatalf("got %v, want errLivenessProbe", err)
+		}
+	})
+
+	t.Run("probe error is reported", func(t *testing.T) {
+		probe := func(context.Context) error { return errors.New("exited") }
+		err := waitUntilDone(context.Background(), make(chan struct{}), probe, time.Millisecond, time.Minute)
+		if !errors.Is(err, errLivenessProbe) {
+			t.Fatalf("got %v, want errLivenessProbe", err)
+		}
+	})
+
+	t.Run("context cancellation", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		err := waitUntilDone(ctx, make(chan struct{}), func(context.Context) error { return nil }, time.Hour, time.Minute)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("got %v, want context.Canceled", err)
+		}
+	})
 }

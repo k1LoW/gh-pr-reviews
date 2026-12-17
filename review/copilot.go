@@ -3,6 +3,7 @@ package review
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -254,27 +255,21 @@ func (c *CopilotClassifier) classifyChunk(ctx context.Context, input *ClassifyIn
 		return nil, fmt.Errorf("failed to send message to copilot: %w", err)
 	}
 
-	// The SDK exposes no signal for the CLI process dying, and nothing else
-	// wakes this select then, so probe the session while waiting. Client.Ping
-	// is no use here because it silently restarts a dead CLI and succeeds,
-	// whereas session requests fail with the process exit error.
-	ticker := time.NewTicker(livenessInterval)
-	defer ticker.Stop()
-wait:
-	for {
-		select {
-		case <-done:
-			break wait
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-ticker.C:
-			pingCtx, cancel := context.WithTimeout(ctx, livenessTimeout)
-			_, err := c.session.GetEvents(pingCtx)
-			cancel()
-			if err != nil && ctx.Err() == nil {
-				return nil, fmt.Errorf("copilot CLI is not responding: %w", err)
-			}
+	// The SDK exposes no signal for the CLI process dying, so probe the session
+	// while waiting. Client.Ping is no use here because it silently restarts a
+	// dead CLI and succeeds, whereas session requests fail with the exit error.
+	err = waitUntilDone(ctx, done, func(ctx context.Context) error {
+		_, err := c.session.GetEvents(ctx)
+		return err
+	}, livenessInterval, livenessTimeout)
+	if err != nil {
+		if errors.Is(err, errLivenessProbe) {
+			// Session.Disconnect, which the deferred Close calls first, uses an
+			// unbounded context, so an unresponsive CLI would hang it. Stop the
+			// client now to run its bounded shutdown before that.
+			c.client.Stop() //nolint:errcheck
 		}
+		return nil, err
 	}
 
 	if eventErr != nil {
@@ -287,6 +282,50 @@ wait:
 	}
 
 	return output, nil
+}
+
+var errLivenessProbe = errors.New("copilot CLI is not responding")
+
+// waitUntilDone blocks until done is closed or ctx ends. It calls probe every
+// interval in its own goroutine, so a pending probe never hides completion,
+// and fails with errLivenessProbe when a probe errors.
+func waitUntilDone(ctx context.Context, done <-chan struct{}, probe func(context.Context) error, interval, timeout time.Duration) error {
+	probeCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	failed := make(chan error, 1)
+	go func() {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-probeCtx.Done():
+				return
+			case <-ticker.C:
+				pc, cancelProbe := context.WithTimeout(probeCtx, timeout)
+				err := probe(pc)
+				cancelProbe()
+				if err != nil && probeCtx.Err() == nil {
+					failed <- err
+					return
+				}
+			}
+		}
+	}()
+
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case err := <-failed:
+		select {
+		case <-done:
+			// Completion wins over a probe that failed at the same moment.
+			return nil
+		default:
+		}
+		return fmt.Errorf("%w: %w", errLivenessProbe, err)
+	}
 }
 
 // checkCopilotCLI resolves the copilot CLI to launch and verifies its version.
