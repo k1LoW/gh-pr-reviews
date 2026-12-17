@@ -1,10 +1,13 @@
 package review
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestSplitClassifyInput(t *testing.T) {
@@ -153,6 +156,7 @@ func TestParseCopilotVersion(t *testing.T) {
 	}{
 		{"GitHub Copilot CLI 1.0.50.\n", "1.0.50"},
 		{"GitHub Copilot CLI 1.0.51.\nRun 'copilot update' to check for updates.\n", "1.0.51"},
+		{"GitHub Copilot CLI 1.0.128.\nRun 'copilot update' to check for updates.\n", "1.0.128"},
 		{"1.2.3", "1.2.3"},
 		{"no version here", ""},
 	}
@@ -174,6 +178,10 @@ func TestCompareVersions(t *testing.T) {
 		{"0.0.410", "0.0.411", -1},
 		{"0.1.0", "0.0.999", 1},
 		{"1.0.0", "0.99.99", 1},
+		// The minimum must point at a CLI that speaks SDK protocol version 4.
+		{"1.0.127", minCopilotVersion, -1},
+		{"1.0.128", minCopilotVersion, 0},
+		{"1.0.130", minCopilotVersion, 1},
 	}
 	for _, tt := range tests {
 		got := compareVersions(tt.a, tt.b)
@@ -207,4 +215,59 @@ func TestTruncate(t *testing.T) {
 	if got := truncate("hello world", 5); got != "hello..." {
 		t.Errorf("expected hello..., got %s", got)
 	}
+}
+
+func TestNewCopilotClient(t *testing.T) {
+	// NewClient panics when ClientOptions.Mode is unset, and does not spawn
+	// the CLI until Start, so this needs no Copilot CLI.
+	if client := newCopilotClient("/nonexistent/copilot"); client == nil {
+		t.Fatal("newCopilotClient returned nil")
+	}
+}
+
+func TestWaitUntilDone(t *testing.T) {
+	blockUntilCanceled := func(ctx context.Context) error {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+
+	t.Run("completion during a pending probe wins", func(t *testing.T) {
+		done := make(chan struct{})
+		probing := make(chan struct{})
+		go func() {
+			<-probing
+			close(done)
+		}()
+		probe := func(ctx context.Context) error {
+			close(probing)
+			return blockUntilCanceled(ctx)
+		}
+		if err := waitUntilDone(context.Background(), done, probe, time.Millisecond, time.Minute); err != nil {
+			t.Fatalf("got %v, want nil", err)
+		}
+	})
+
+	t.Run("probe timeout is reported when classification never completes", func(t *testing.T) {
+		err := waitUntilDone(context.Background(), make(chan struct{}), blockUntilCanceled, time.Millisecond, 10*time.Millisecond)
+		if !errors.Is(err, errLivenessProbe) {
+			t.Fatalf("got %v, want errLivenessProbe", err)
+		}
+	})
+
+	t.Run("probe error is reported", func(t *testing.T) {
+		probe := func(context.Context) error { return errors.New("exited") }
+		err := waitUntilDone(context.Background(), make(chan struct{}), probe, time.Millisecond, time.Minute)
+		if !errors.Is(err, errLivenessProbe) {
+			t.Fatalf("got %v, want errLivenessProbe", err)
+		}
+	})
+
+	t.Run("context cancellation", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		err := waitUntilDone(ctx, make(chan struct{}), func(context.Context) error { return nil }, time.Hour, time.Minute)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("got %v, want context.Canceled", err)
+		}
+	})
 }

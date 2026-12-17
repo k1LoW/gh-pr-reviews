@@ -2,7 +2,7 @@
 
 `gh-pr-reviews` is a GitHub CLI (`gh`) extension that identifies unresolved review comments in a pull request.
 
-It uses the [Copilot SDK](https://github.com/github/copilot-sdk) to classify each comment (suggestion, nitpick, issue, question, approval, informational) and determine whether it has been resolved.
+It uses the [Copilot SDK](https://github.com/microsoft/copilot-sdk) to classify each comment (suggestion, nitpick, issue, question, approval, informational) and determine whether it has been resolved.
 
 ## Usage
 
@@ -155,7 +155,7 @@ $ gh extension install k1LoW/gh-pr-reviews
 
 ## Prerequisites
 
-- [GitHub Copilot CLI](https://docs.github.com/en/copilot) >= 1.0.51 (`copilot --version` to check, `copilot update` to upgrade)
+- [GitHub Copilot CLI](https://docs.github.com/en/copilot) >= 1.0.128 (`copilot --version` to check, `copilot update` to upgrade)
 
 ## Command Line Options
 

@@ -3,17 +3,25 @@ package review
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
-	copilot "github.com/github/copilot-sdk/go"
+	copilot "github.com/microsoft/copilot-sdk/go/v2"
 )
 
-const minCopilotVersion = "1.0.51"
+// How often classifyChunk checks that the CLI process is still alive.
+const (
+	livenessInterval = 5 * time.Second
+	livenessTimeout  = 15 * time.Second
+)
+
+const minCopilotVersion = "1.0.128"
 
 // Keep enough room for the system prompt and the model's response. The SDK
 // prompt limit is model-dependent, so use a conservative serialized-input
@@ -60,6 +68,18 @@ type CopilotClassifier struct {
 	session *copilot.Session
 }
 
+// newCopilotClient builds the client with the options both entry points share.
+func newCopilotClient(cliPath string) *copilot.Client {
+	return copilot.NewClient(&copilot.ClientOptions{
+		// ModeEmpty would drop built-in tools, but it requires a BaseDirectory
+		// or SessionFS for session state. ModeCodingAgent keeps the v1 behavior.
+		// NewClient panics when Mode is unset.
+		Mode:          copilot.ModeCodingAgent,
+		Runtime:       copilot.SpawnedStdioConnection{Path: cliPath},
+		Observability: copilot.ClientObservabilityOptions{LogLevel: "error"},
+	})
+}
+
 // NewCopilotClassifier creates a new CopilotClassifier.
 func NewCopilotClassifier(ctx context.Context, model string) (*CopilotClassifier, error) {
 	cliPath, err := checkCopilotCLI()
@@ -67,18 +87,15 @@ func NewCopilotClassifier(ctx context.Context, model string) (*CopilotClassifier
 		return nil, err
 	}
 
-	client := copilot.NewClient(&copilot.ClientOptions{
-		Connection: copilot.StdioConnection{Path: cliPath},
-		LogLevel:   "error",
-	})
+	client := newCopilotClient(cliPath)
 
 	if err := client.Start(ctx); err != nil {
 		return nil, fmt.Errorf("failed to start copilot client: %w", err)
 	}
 
-	session, err := client.CreateSession(ctx, &copilot.SessionConfig{
-		OnPermissionRequest: copilot.PermissionHandler.ApproveAll,
-		Model:               model,
+	session, err := client.CreateSession(ctx, &copilot.CreateSessionOptions{
+		Model:       model,
+		Permissions: copilot.SessionPermissionOptions{OnRequest: copilot.PermissionHandler.ApproveAll},
 		SystemMessage: &copilot.SystemMessageConfig{
 			Content: systemPrompt,
 		},
@@ -238,10 +255,21 @@ func (c *CopilotClassifier) classifyChunk(ctx context.Context, input *ClassifyIn
 		return nil, fmt.Errorf("failed to send message to copilot: %w", err)
 	}
 
-	select {
-	case <-done:
-	case <-ctx.Done():
-		return nil, ctx.Err()
+	// The SDK exposes no signal for the CLI process dying, so probe the session
+	// while waiting. Client.Ping is no use here because it silently restarts a
+	// dead CLI and succeeds, whereas session requests fail with the exit error.
+	err = waitUntilDone(ctx, done, func(ctx context.Context) error {
+		_, err := c.session.GetEvents(ctx)
+		return err
+	}, livenessInterval, livenessTimeout)
+	if err != nil {
+		if errors.Is(err, errLivenessProbe) {
+			// Session.Disconnect, which the deferred Close calls first, uses an
+			// unbounded context, so an unresponsive CLI would hang it. Stop the
+			// client now to run its bounded shutdown before that.
+			c.client.Stop() //nolint:errcheck
+		}
+		return nil, err
 	}
 
 	if eventErr != nil {
@@ -254,6 +282,50 @@ func (c *CopilotClassifier) classifyChunk(ctx context.Context, input *ClassifyIn
 	}
 
 	return output, nil
+}
+
+var errLivenessProbe = errors.New("copilot CLI is not responding")
+
+// waitUntilDone blocks until done is closed or ctx ends. It calls probe every
+// interval in its own goroutine, so a pending probe never hides completion,
+// and fails with errLivenessProbe when a probe errors.
+func waitUntilDone(ctx context.Context, done <-chan struct{}, probe func(context.Context) error, interval, timeout time.Duration) error {
+	probeCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	failed := make(chan error, 1)
+	go func() {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-probeCtx.Done():
+				return
+			case <-ticker.C:
+				pc, cancelProbe := context.WithTimeout(probeCtx, timeout)
+				err := probe(pc)
+				cancelProbe()
+				if err != nil && probeCtx.Err() == nil {
+					failed <- err
+					return
+				}
+			}
+		}
+	}()
+
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case err := <-failed:
+		select {
+		case <-done:
+			// Completion wins over a probe that failed at the same moment.
+			return nil
+		default:
+		}
+		return fmt.Errorf("%w: %w", errLivenessProbe, err)
+	}
 }
 
 // checkCopilotCLI resolves the copilot CLI to launch and verifies its version.
@@ -355,10 +427,7 @@ func ListCopilotModels(ctx context.Context) ([]string, error) {
 		return nil, err
 	}
 
-	client := copilot.NewClient(&copilot.ClientOptions{
-		Connection: copilot.StdioConnection{Path: cliPath},
-		LogLevel:   "error",
-	})
+	client := newCopilotClient(cliPath)
 
 	if err := client.Start(ctx); err != nil {
 		return nil, fmt.Errorf("failed to start copilot client: %w", err)
