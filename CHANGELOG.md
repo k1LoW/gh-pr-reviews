@@ -1,5 +1,14 @@
 # Changelog
 
+## [v0.16.0](https://github.com/k1LoW/gh-pr-reviews/compare/v0.15.2...v0.16.0) - 2026-12-17
+
+### Breaking Changes 🛠
+- fix: migrate to Copilot SDK v2 for protocol version 4 by @k1LoW in https://github.com/k1LoW/gh-pr-reviews/pull/105
+### Dependency Updates ⬆️
+- chore(deps): bump go.opentelemetry.io/otel/trace from 1.35.0 to 1.47.0 by @dependabot[bot] in https://github.com/k1LoW/gh-pr-reviews/pull/99
+- chore(deps): bump github.com/klauspost/compress from 1.18.7 to 1.20.2 by @dependabot[bot] in https://github.com/k1LoW/gh-pr-reviews/pull/103
+- chore(deps): bump the dependencies group across 1 directory with 2 updates by @dependabot[bot] in https://github.com/k1LoW/gh-pr-reviews/pull/102
+
 ## [v0.15.2](https://github.com/k1LoW/gh-pr-reviews/compare/v0.15.1...v0.15.2) - 2026-11-05
 
 ### Dependency Updates ⬆️
