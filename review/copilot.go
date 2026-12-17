@@ -9,8 +9,15 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	copilot "github.com/microsoft/copilot-sdk/go/v2"
+)
+
+// How often classifyChunk checks that the CLI process is still alive.
+const (
+	livenessInterval = 5 * time.Second
+	livenessTimeout  = 15 * time.Second
 )
 
 const minCopilotVersion = "1.0.128"
@@ -247,10 +254,27 @@ func (c *CopilotClassifier) classifyChunk(ctx context.Context, input *ClassifyIn
 		return nil, fmt.Errorf("failed to send message to copilot: %w", err)
 	}
 
-	select {
-	case <-done:
-	case <-ctx.Done():
-		return nil, ctx.Err()
+	// The SDK exposes no signal for the CLI process dying, and nothing else
+	// wakes this select then, so probe the session while waiting. Client.Ping
+	// is no use here because it silently restarts a dead CLI and succeeds,
+	// whereas session requests fail with the process exit error.
+	ticker := time.NewTicker(livenessInterval)
+	defer ticker.Stop()
+wait:
+	for {
+		select {
+		case <-done:
+			break wait
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-ticker.C:
+			pingCtx, cancel := context.WithTimeout(ctx, livenessTimeout)
+			_, err := c.session.GetEvents(pingCtx)
+			cancel()
+			if err != nil && ctx.Err() == nil {
+				return nil, fmt.Errorf("copilot CLI is not responding: %w", err)
+			}
+		}
 	}
 
 	if eventErr != nil {
