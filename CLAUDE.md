@@ -24,7 +24,7 @@ The data flow is: CLI argument → `gh pr view` (PR identification) → GraphQL 
 - `gh/gh.go` — GitHub GraphQL client using `go-github-client` factory for auth and `shurcooL/githubv4` for queries. Fetches `reviewThreads` (inline, with `databaseId` for REST API compatibility), `comments` (PR-level), and `reviews` (review summary bodies, skipping empty ones) with cursor-based pagination
 - `review/review.go` — Core data types (`Thread`, `Comment`, `Data`, `ReplyComment`, `UnresolvedComment`), `CommentClassifier` interface, and `Analyze` function that builds classifier input, calls the classifier, and filters results based on resolution status. Output has three types: `thread` (with `thread_id`), `comment`, and `suppressed`. `comment_id` is the REST API numeric ID (`0` for `suppressed`). Threads include `replies` (follow-up comments after the first)
 - `review/suppressed.go` — Parses the `Suppressed comments` section (one entry per `**path:line**` header plus its bullet text and fenced snippet) and the v2 overview's `Previously missed` section (one nested `<details>` per entry with a `` `path:line` `` line) out of Copilot review bodies (`SubmittedReview` → `SuppressedComment`)
-- `review/copilot.go` — `CopilotClassifier` implementation using the Copilot SDK. Sends all PR comments as structured JSON in a single request, receives classification+resolution results. Includes copilot CLI version check (>= 1.0.51 required)
+- `review/copilot.go` — `CopilotClassifier` implementation using the Copilot SDK. Sends all PR comments as structured JSON in a single request, receives classification+resolution results. Includes copilot CLI version check (>= 1.0.128 required)
 - `version/version.go` — Version constant for tagpr
 
 ### Key Design Decisions
@@ -58,7 +58,7 @@ golangci-lint with these enabled linters: errorlint, godot, gosec, misspell (US 
 
 ## Prerequisites
 
-- GitHub Copilot CLI >= 1.0.51 must be installed (`copilot --version` to check, `copilot update` to upgrade)
+- GitHub Copilot CLI >= 1.0.128 must be installed (`copilot --version` to check, `copilot update` to upgrade)
 
 ## Release Process
 

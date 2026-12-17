@@ -10,10 +10,10 @@ import (
 	"strconv"
 	"strings"
 
-	copilot "github.com/github/copilot-sdk/go"
+	copilot "github.com/microsoft/copilot-sdk/go/v2"
 )
 
-const minCopilotVersion = "1.0.51"
+const minCopilotVersion = "1.0.128"
 
 // Keep enough room for the system prompt and the model's response. The SDK
 // prompt limit is model-dependent, so use a conservative serialized-input
@@ -60,6 +60,18 @@ type CopilotClassifier struct {
 	session *copilot.Session
 }
 
+// newCopilotClient builds the client with the options both entry points share.
+func newCopilotClient(cliPath string) *copilot.Client {
+	return copilot.NewClient(&copilot.ClientOptions{
+		// ModeEmpty would drop built-in tools, but it requires a BaseDirectory
+		// or SessionFS for session state. ModeCodingAgent keeps the v1 behavior.
+		// NewClient panics when Mode is unset.
+		Mode:          copilot.ModeCodingAgent,
+		Runtime:       copilot.SpawnedStdioConnection{Path: cliPath},
+		Observability: copilot.ClientObservabilityOptions{LogLevel: "error"},
+	})
+}
+
 // NewCopilotClassifier creates a new CopilotClassifier.
 func NewCopilotClassifier(ctx context.Context, model string) (*CopilotClassifier, error) {
 	cliPath, err := checkCopilotCLI()
@@ -67,18 +79,15 @@ func NewCopilotClassifier(ctx context.Context, model string) (*CopilotClassifier
 		return nil, err
 	}
 
-	client := copilot.NewClient(&copilot.ClientOptions{
-		Connection: copilot.StdioConnection{Path: cliPath},
-		LogLevel:   "error",
-	})
+	client := newCopilotClient(cliPath)
 
 	if err := client.Start(ctx); err != nil {
 		return nil, fmt.Errorf("failed to start copilot client: %w", err)
 	}
 
-	session, err := client.CreateSession(ctx, &copilot.SessionConfig{
-		OnPermissionRequest: copilot.PermissionHandler.ApproveAll,
-		Model:               model,
+	session, err := client.CreateSession(ctx, &copilot.CreateSessionOptions{
+		Model:       model,
+		Permissions: copilot.SessionPermissionOptions{OnRequest: copilot.PermissionHandler.ApproveAll},
 		SystemMessage: &copilot.SystemMessageConfig{
 			Content: systemPrompt,
 		},
@@ -355,10 +364,7 @@ func ListCopilotModels(ctx context.Context) ([]string, error) {
 		return nil, err
 	}
 
-	client := copilot.NewClient(&copilot.ClientOptions{
-		Connection: copilot.StdioConnection{Path: cliPath},
-		LogLevel:   "error",
-	})
+	client := newCopilotClient(cliPath)
 
 	if err := client.Start(ctx); err != nil {
 		return nil, fmt.Errorf("failed to start copilot client: %w", err)

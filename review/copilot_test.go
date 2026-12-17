@@ -153,6 +153,7 @@ func TestParseCopilotVersion(t *testing.T) {
 	}{
 		{"GitHub Copilot CLI 1.0.50.\n", "1.0.50"},
 		{"GitHub Copilot CLI 1.0.51.\nRun 'copilot update' to check for updates.\n", "1.0.51"},
+		{"GitHub Copilot CLI 1.0.128.\nRun 'copilot update' to check for updates.\n", "1.0.128"},
 		{"1.2.3", "1.2.3"},
 		{"no version here", ""},
 	}
@@ -174,6 +175,10 @@ func TestCompareVersions(t *testing.T) {
 		{"0.0.410", "0.0.411", -1},
 		{"0.1.0", "0.0.999", 1},
 		{"1.0.0", "0.99.99", 1},
+		// The minimum must point at a CLI that speaks SDK protocol version 4.
+		{"1.0.127", minCopilotVersion, -1},
+		{"1.0.128", minCopilotVersion, 0},
+		{"1.0.130", minCopilotVersion, 1},
 	}
 	for _, tt := range tests {
 		got := compareVersions(tt.a, tt.b)
@@ -206,5 +211,13 @@ func TestTruncate(t *testing.T) {
 	}
 	if got := truncate("hello world", 5); got != "hello..." {
 		t.Errorf("expected hello..., got %s", got)
+	}
+}
+
+func TestNewCopilotClient(t *testing.T) {
+	// NewClient panics when ClientOptions.Mode is unset, and does not spawn
+	// the CLI until Start, so this needs no Copilot CLI.
+	if client := newCopilotClient("/nonexistent/copilot"); client == nil {
+		t.Fatal("newCopilotClient returned nil")
 	}
 }
