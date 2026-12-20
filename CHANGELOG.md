@@ -1,5 +1,12 @@
 # Changelog
 
+## [v0.16.1](https://github.com/k1LoW/gh-pr-reviews/compare/v0.16.0...v0.16.1) - 2026-12-20
+
+### Fix bug 🐛
+- fix: list non-Copilot review summary bodies as review entries by @k1LoW in https://github.com/k1LoW/gh-pr-reviews/pull/108
+### Dependency Updates ⬆️
+- chore(deps): bump golang.org/x/term from 0.47.0 to 0.49.0 in the dependencies group across 1 directory by @dependabot[bot] in https://github.com/k1LoW/gh-pr-reviews/pull/106
+
 ## [v0.16.0](https://github.com/k1LoW/gh-pr-reviews/compare/v0.15.2...v0.16.0) - 2026-12-17
 
 ### Breaking Changes 🛠
