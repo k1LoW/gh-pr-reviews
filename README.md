@@ -48,7 +48,7 @@ Use `--json` to get machine-readable JSON output:
 $ gh pr-reviews 123 --json
 ```
 
-There are three types: `thread` (inline review thread), `comment` (PR-level comment), and `suppressed` (a finding Copilot listed in its review summary instead of posting inline, such as `Suppressed comments` or `Previously missed`, see [Suppressed comments](#suppressed-comments)). `thread_id`, `commit_id`, and `replies` are only present for `thread` type. `path`, `line`, and `diff_hunk` are present for `thread` and `suppressed` types. `comment_id` is the REST API comment ID, which can be used for replying, and is `0` for `suppressed`. `replies` contains follow-up comments in a thread (omitted when empty).
+There are four types: `thread` (inline review thread), `comment` (PR-level comment), `review` (the summary body of a submitted review, other than Copilot's), and `suppressed` (a finding Copilot listed in its review summary instead of posting inline, such as `Suppressed comments` or `Previously missed`, see [Suppressed comments](#suppressed-comments)). `thread_id`, `commit_id`, and `replies` are only present for `thread` type. `path`, `line`, and `diff_hunk` are present for `thread` and `suppressed` types. `comment_id` is the REST API comment ID, which can be used for replying. It is the REST API review ID for `review` and `0` for `suppressed`. A review with an empty body, such as one that only carries inline comments, is not listed as `review`. `replies` contains follow-up comments in a thread (omitted when empty).
 
 ```json
 [

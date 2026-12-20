@@ -49,15 +49,18 @@ For each comment or thread, determine:
 
 3. **reason**: Brief explanation of your classification and resolution decision. When a thread has multiple comments, reference the relevant reply that influenced your decision.
 
-You will receive a JSON object with "threads" (inline review threads), "pr_comments" (top-level PR comments), and "suppressed_comments" (findings the reviewer listed in its review summary instead of posting inline).
+You will receive a JSON object with "threads" (inline review threads), "pr_comments" (top-level PR comments), "suppressed_comments" (findings the reviewer listed in its review summary instead of posting inline), and "reviews" (summary bodies of submitted reviews).
 
 Entries in "suppressed_comments" have no thread, so there are no replies to read. Classify them from the comment body and the attached "snippet" (when present) alone, and set is_resolved to false unless the body itself makes clear the concern no longer applies.
+
+Entries in "reviews" have no thread either. They are answered with PR-level comments, so treat a later entry in "pr_comments" that addresses the review body as a reply when determining resolution.
 
 Return a JSON object (no markdown fences) with the same structure, adding category, is_resolved, and reason fields:
 {
   "threads": [{"thread_id": "...", "category": "...", "is_resolved": true/false, "reason": "..."}],
   "pr_comments": [{"id": "...", "category": "...", "is_resolved": true/false, "reason": "..."}],
-  "suppressed_comments": [{"id": "...", "category": "...", "is_resolved": true/false, "reason": "..."}]
+  "suppressed_comments": [{"id": "...", "category": "...", "is_resolved": true/false, "reason": "..."}],
+  "reviews": [{"id": "...", "category": "...", "is_resolved": true/false, "reason": "..."}]
 }
 
 Return ONLY valid JSON. Do not wrap in markdown code fences.`
@@ -127,6 +130,7 @@ func (c *CopilotClassifier) ClassifyAll(ctx context.Context, input *ClassifyInpu
 		merged.Threads = append(merged.Threads, output.Threads...)
 		merged.PRComments = append(merged.PRComments, output.PRComments...)
 		merged.Suppressed = append(merged.Suppressed, output.Suppressed...)
+		merged.Reviews = append(merged.Reviews, output.Reviews...)
 	}
 
 	return merged, nil
@@ -143,7 +147,7 @@ func splitClassifyInput(input *ClassifyInput, maxBytes int) ([]*ClassifyInput, e
 	current := &ClassifyInput{}
 
 	flush := func() {
-		if len(current.Threads) == 0 && len(current.PRComments) == 0 && len(current.Suppressed) == 0 {
+		if current.isEmpty() {
 			return
 		}
 		chunks = append(chunks, current)
@@ -158,7 +162,7 @@ func splitClassifyInput(input *ClassifyInput, maxBytes int) ([]*ClassifyInput, e
 			return fmt.Errorf("failed to marshal classify input chunk: %w", err)
 		}
 		if len(encoded) > maxBytes {
-			if len(current.Threads) == 0 && len(current.PRComments) == 0 && len(current.Suppressed) == 0 {
+			if current.isEmpty() {
 				return fmt.Errorf("a single review comment exceeds the classify input size limit of %d bytes", maxBytes)
 			}
 			flush()
@@ -188,6 +192,14 @@ func splitClassifyInput(input *ClassifyInput, maxBytes int) ([]*ClassifyInput, e
 			return nil, err
 		}
 	}
+	// Reviews follow the PR comments so that the replies to them more likely
+	// land in the same request.
+	for _, r := range input.Reviews {
+		r := r
+		if err := tryAdd(func(chunk *ClassifyInput) { chunk.Reviews = append(chunk.Reviews, r) }); err != nil {
+			return nil, err
+		}
+	}
 	for _, comment := range input.Suppressed {
 		comment := comment
 		if err := tryAdd(func(chunk *ClassifyInput) { chunk.Suppressed = append(chunk.Suppressed, comment) }); err != nil {
@@ -204,6 +216,7 @@ func cloneClassifyInput(input *ClassifyInput) *ClassifyInput {
 		Threads:    append([]ClassifyInputThread(nil), input.Threads...),
 		PRComments: append([]ClassifyInputPRComment(nil), input.PRComments...),
 		Suppressed: append([]ClassifyInputSuppressed(nil), input.Suppressed...),
+		Reviews:    append([]ClassifyInputPRComment(nil), input.Reviews...),
 	}
 }
 

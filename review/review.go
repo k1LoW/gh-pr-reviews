@@ -75,6 +75,11 @@ type ClassifyInput struct {
 	Threads    []ClassifyInputThread     `json:"threads"`
 	PRComments []ClassifyInputPRComment  `json:"pr_comments"`
 	Suppressed []ClassifyInputSuppressed `json:"suppressed_comments"`
+	Reviews    []ClassifyInputPRComment  `json:"reviews"`
+}
+
+func (in *ClassifyInput) isEmpty() bool {
+	return len(in.Threads) == 0 && len(in.PRComments) == 0 && len(in.Suppressed) == 0 && len(in.Reviews) == 0
 }
 
 // ClassifyOutputThread is a classified thread result.
@@ -106,6 +111,7 @@ type ClassifyOutput struct {
 	Threads    []ClassifyOutputThread     `json:"threads"`
 	PRComments []ClassifyOutputPRComment  `json:"pr_comments"`
 	Suppressed []ClassifyOutputSuppressed `json:"suppressed_comments"`
+	Reviews    []ClassifyOutputPRComment  `json:"reviews"`
 }
 
 // CommentClassifier classifies review comments.
@@ -144,11 +150,10 @@ type UnresolvedComment struct {
 func Analyze(ctx context.Context, data *Data, classifier CommentClassifier, showAll bool) ([]UnresolvedComment, error) {
 	suppressed := ExtractSuppressedComments(data.Reviews)
 
-	if len(data.Threads) == 0 && len(data.PRComments) == 0 && len(suppressed) == 0 {
+	input := buildClassifyInput(data, suppressed)
+	if len(data.Threads) == 0 && len(data.PRComments) == 0 && len(suppressed) == 0 && len(input.Reviews) == 0 {
 		return []UnresolvedComment{}, nil
 	}
-
-	input := buildClassifyInput(data, suppressed)
 
 	output, err := classifier.ClassifyAll(ctx, input)
 	if err != nil {
@@ -192,6 +197,15 @@ func buildClassifyInput(data *Data, suppressed []SuppressedComment) *ClassifyInp
 		})
 	}
 
+	for _, r := range humanReviews(data.Reviews) {
+		input.Reviews = append(input.Reviews, ClassifyInputPRComment{
+			ID:        r.ID,
+			Author:    r.Author,
+			Body:      r.Body,
+			CreatedAt: r.SubmittedAt.Format(time.RFC3339),
+		})
+	}
+
 	for _, s := range suppressed {
 		// Outdated entries are forced resolved below, so classifying them would
 		// only inflate the single Copilot request.
@@ -210,6 +224,20 @@ func buildClassifyInput(data *Data, suppressed []SuppressedComment) *ClassifyInp
 	}
 
 	return input
+}
+
+// humanReviews returns the reviews whose summary body is feedback in its own
+// right. Copilot's summary is an overview of the inline comments it posted,
+// and its only actionable parts are parsed out as suppressed comments.
+func humanReviews(reviews []SubmittedReview) []SubmittedReview {
+	var out []SubmittedReview
+	for _, r := range reviews {
+		if isCopilotReviewer(r.Author) {
+			continue
+		}
+		out = append(out, r)
+	}
+	return out
 }
 
 const defaultCategory = "informational"
@@ -363,20 +391,40 @@ func buildResults(data *Data, suppressed []SuppressedComment, output *ClassifyOu
 		})
 	}
 
-	commentMap := make(map[string]*ClassifyOutputPRComment, len(output.PRComments))
-	for i := range output.PRComments {
-		commentMap[output.PRComments[i].ID] = &output.PRComments[i]
+	reviews := humanReviews(data.Reviews)
+	topLevel := make([]Comment, 0, len(reviews))
+	for _, r := range reviews {
+		topLevel = append(topLevel, Comment{
+			ID:         r.ID,
+			DatabaseID: r.DatabaseID,
+			Body:       r.Body,
+			Author:     r.Author,
+			URL:        r.URL,
+		})
+	}
+	results = appendTopLevel(results, "review", topLevel, output.Reviews, showAll)
+	results = appendTopLevel(results, "comment", data.PRComments, output.PRComments, showAll)
+
+	return results
+}
+
+// appendTopLevel appends results for comments that sit on the PR as a whole
+// rather than in a thread, such as review summary bodies and PR-level comments.
+func appendTopLevel(results []UnresolvedComment, typ string, comments []Comment, classified []ClassifyOutputPRComment, showAll bool) []UnresolvedComment {
+	classifiedMap := make(map[string]*ClassifyOutputPRComment, len(classified))
+	for i := range classified {
+		classifiedMap[classified[i].ID] = &classified[i]
 	}
 
-	for _, c := range data.PRComments {
-		classified, ok := commentMap[c.ID]
+	for _, c := range comments {
+		cl, ok := classifiedMap[c.ID]
 		resolved := false
 		category := defaultCategory
 		reason := ""
 		if ok {
-			category = normalizeCategory(classified.Category)
-			reason = classified.Reason
-			resolved = classified.IsResolved
+			category = normalizeCategory(cl.Category)
+			reason = cl.Reason
+			resolved = cl.IsResolved
 		}
 		resolved = normalizeResolved(category, resolved)
 
@@ -386,7 +434,7 @@ func buildResults(data *Data, suppressed []SuppressedComment, output *ClassifyOu
 
 		results = append(results, UnresolvedComment{
 			CommentID: c.DatabaseID,
-			Type:      "comment",
+			Type:      typ,
 			Author:    c.Author,
 			Body:      c.Body,
 			URL:       c.URL,
@@ -395,6 +443,5 @@ func buildResults(data *Data, suppressed []SuppressedComment, output *ClassifyOu
 			Reason:    reason,
 		})
 	}
-
 	return results
 }

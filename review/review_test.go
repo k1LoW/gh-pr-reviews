@@ -383,3 +383,68 @@ func TestBuildClassifyInput(t *testing.T) {
 		t.Errorf("expected suppressed comment ID S1, got %s", input.Suppressed[0].ID)
 	}
 }
+
+func TestAnalyzeReviewBodies(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	data := &Data{
+		Reviews: []SubmittedReview{
+			{ID: "R_q", DatabaseID: 101, Author: "alice", SubmittedAt: now, Body: "Why is the cache disabled here?", URL: "https://example.com/pull/1#pullrequestreview-101"},
+			{ID: "R_lgtm", DatabaseID: 102, Author: "bob", SubmittedAt: now, Body: "LGTM", URL: "https://example.com/pull/1#pullrequestreview-102"},
+			{ID: "R_copilot", DatabaseID: 103, Author: "copilot-pull-request-reviewer", SubmittedAt: now, Body: "## Pull request overview\n\nThis PR adds a cache.", URL: "https://example.com/pull/1#pullrequestreview-103"},
+		},
+	}
+	mock := &mockClassifier{
+		output: &ClassifyOutput{
+			Reviews: []ClassifyOutputPRComment{
+				{ID: "R_q", Category: "question", IsResolved: false, Reason: "no answer yet"},
+				{ID: "R_lgtm", Category: "approval", IsResolved: false, Reason: "approval"},
+			},
+		},
+	}
+
+	input := buildClassifyInput(data, ExtractSuppressedComments(data.Reviews))
+	if len(input.Reviews) != 2 || input.Reviews[0].ID != "R_q" || input.Reviews[1].ID != "R_lgtm" {
+		t.Errorf("expected only the non-Copilot review bodies to be classified, got %+v", input.Reviews)
+	}
+
+	results, err := Analyze(context.Background(), data, mock, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(results) != 1 {
+		t.Fatalf("expected 1 unresolved result, got %d: %+v", len(results), results)
+	}
+	r := results[0]
+	if r.Type != "review" {
+		t.Errorf("expected type review, got %s", r.Type)
+	}
+	if r.CommentID != 101 {
+		t.Errorf("expected comment_id to be the REST review ID 101, got %d", r.CommentID)
+	}
+	if r.URL != "https://example.com/pull/1#pullrequestreview-101" {
+		t.Errorf("expected the review URL, got %s", r.URL)
+	}
+	if r.Author != "alice" || r.Body != "Why is the cache disabled here?" {
+		t.Errorf("unexpected author/body: %s/%s", r.Author, r.Body)
+	}
+	if r.Category != "question" || r.Resolved {
+		t.Errorf("expected unresolved question, got %s resolved=%v", r.Category, r.Resolved)
+	}
+
+	all, err := Analyze(context.Background(), data, mock, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reviews int
+	for _, r := range all {
+		if r.Type == "review" {
+			reviews++
+			if r.Author == "copilot-pull-request-reviewer" {
+				t.Error("Copilot review summaries must not be listed as reviews")
+			}
+		}
+	}
+	if reviews != 2 {
+		t.Errorf("expected 2 review results with showAll, got %d", reviews)
+	}
+}

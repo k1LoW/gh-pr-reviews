@@ -14,7 +14,9 @@ const copilotReviewerLogin = "copilot-pull-request-reviewer"
 
 // SubmittedReview represents a submitted review together with its summary body.
 type SubmittedReview struct {
-	ID          string    `json:"id"`
+	ID string `json:"id"`
+	// DatabaseID is the REST API review ID.
+	DatabaseID  int64     `json:"database_id"`
 	Body        string    `json:"body"`
 	Author      string    `json:"author"`
 	SubmittedAt time.Time `json:"submitted_at"`
