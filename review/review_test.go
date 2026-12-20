@@ -383,3 +383,211 @@ func TestBuildClassifyInput(t *testing.T) {
 		t.Errorf("expected suppressed comment ID S1, got %s", input.Suppressed[0].ID)
 	}
 }
+
+func TestAnalyzeReviewBodies(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	data := &Data{
+		Reviews: []SubmittedReview{
+			{ID: "R_q", DatabaseID: 101, Author: "alice", SubmittedAt: now, Body: "Why is the cache disabled here?", URL: "https://example.com/pull/1#pullrequestreview-101"},
+			{ID: "R_lgtm", DatabaseID: 102, Author: "bob", SubmittedAt: now, Body: "LGTM", URL: "https://example.com/pull/1#pullrequestreview-102"},
+			{ID: "R_copilot", DatabaseID: 103, Author: "copilot-pull-request-reviewer", SubmittedAt: now, Body: "## Pull request overview\n\nThis PR adds a cache.", URL: "https://example.com/pull/1#pullrequestreview-103"},
+		},
+	}
+	mock := &mockClassifier{
+		output: &ClassifyOutput{
+			Reviews: []ClassifyOutputPRComment{
+				{ID: "R_q", Category: "question", IsResolved: false, Reason: "no answer yet"},
+				{ID: "R_lgtm", Category: "approval", IsResolved: false, Reason: "approval"},
+			},
+		},
+	}
+
+	input := buildClassifyInput(data, ExtractSuppressedComments(data.Reviews))
+	if len(input.Reviews) != 2 || input.Reviews[0].ID != "R_q" || input.Reviews[1].ID != "R_lgtm" {
+		t.Errorf("expected only the non-Copilot review bodies to be classified, got %+v", input.Reviews)
+	}
+
+	results, err := Analyze(context.Background(), data, mock, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(results) != 1 {
+		t.Fatalf("expected 1 unresolved result, got %d: %+v", len(results), results)
+	}
+	r := results[0]
+	if r.Type != "review" {
+		t.Errorf("expected type review, got %s", r.Type)
+	}
+	if r.CommentID != 101 {
+		t.Errorf("expected comment_id to be the REST review ID 101, got %d", r.CommentID)
+	}
+	if r.URL != "https://example.com/pull/1#pullrequestreview-101" {
+		t.Errorf("expected the review URL, got %s", r.URL)
+	}
+	if r.Author != "alice" || r.Body != "Why is the cache disabled here?" {
+		t.Errorf("unexpected author/body: %s/%s", r.Author, r.Body)
+	}
+	if r.Category != "question" || r.Resolved {
+		t.Errorf("expected unresolved question, got %s resolved=%v", r.Category, r.Resolved)
+	}
+
+	all, err := Analyze(context.Background(), data, mock, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reviews int
+	for _, r := range all {
+		if r.Type == "review" {
+			reviews++
+			if r.Author == "copilot-pull-request-reviewer" {
+				t.Error("Copilot review summaries must not be listed as reviews")
+			}
+		}
+	}
+	if reviews != 2 {
+		t.Errorf("expected 2 review results with showAll, got %d", reviews)
+	}
+}
+
+func TestReviewContextLinksOnlyTheLinkedReview(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	data := &Data{
+		Reviews: []SubmittedReview{
+			{ID: "R_1", DatabaseID: 101, Author: "alice", SubmittedAt: now, Body: "add a test for the timeout path"},
+			{ID: "R_2", DatabaseID: 102, Author: "bob", SubmittedAt: now, Body: "add a test for the retry path"},
+			{ID: "R_3", DatabaseID: 10, Author: "carol", SubmittedAt: now, Body: "rename this"},
+		},
+		PRComments: []Comment{
+			{ID: "C1", Author: "dev", CreatedAt: now.Add(time.Hour), Body: "> Re: https://github.com/o/r/pull/1#pullrequestreview-102\n\nAdded in abc1234."},
+		},
+	}
+	input := buildClassifyInput(data, nil)
+	got := map[string]int{}
+	for _, r := range input.Reviews {
+		got[r.ID] = len(r.Replies)
+	}
+	if got["R_1"] != 0 || got["R_2"] != 1 || got["R_3"] != 0 {
+		t.Errorf("replies per review = %v, want only R_2 to have one", got)
+	}
+}
+
+func TestReviewStaysUnresolvedWithoutEvidence(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	data := &Data{
+		Reviews: []SubmittedReview{
+			{ID: "R_1", DatabaseID: 101, Author: "alice", SubmittedAt: now, Body: "add a test"},
+		},
+	}
+	mock := &mockClassifier{output: &ClassifyOutput{
+		Reviews: []ClassifyOutputPRComment{{ID: "R_1", Category: "suggestion", IsResolved: true, Reason: "guess"}},
+	}}
+	results, err := Analyze(context.Background(), data, mock, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(results) != 1 || results[0].Resolved {
+		t.Fatalf("expected the unanswered review to stay listed, got %+v", results)
+	}
+}
+
+func TestReviewMissingOrMisfiledStaysListed(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	data := &Data{
+		Reviews: []SubmittedReview{
+			{ID: "R_1", DatabaseID: 101, Author: "alice", SubmittedAt: now, Body: "add a test"},
+		},
+	}
+	t.Run("omitted", func(t *testing.T) {
+		results, err := Analyze(context.Background(), data, &mockClassifier{output: &ClassifyOutput{}}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(results) != 1 || results[0].Type != "review" || results[0].Resolved {
+			t.Fatalf("expected 1 unresolved review, got %+v", results)
+		}
+	})
+	t.Run("under pr_comments", func(t *testing.T) {
+		mock := &mockClassifier{output: &ClassifyOutput{
+			PRComments: []ClassifyOutputPRComment{{ID: "R_1", Category: "suggestion", IsResolved: false, Reason: "open"}},
+		}}
+		results, err := Analyze(context.Background(), data, mock, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(results) != 1 || results[0].Category != "suggestion" {
+			t.Fatalf("expected the review to be matched from pr_comments, got %+v", results)
+		}
+	})
+}
+
+func TestReviewCarriesItsInlineThreads(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	data := &Data{
+		Reviews: []SubmittedReview{
+			{ID: "R_1", DatabaseID: 101, Author: "alice", SubmittedAt: now, Body: "One blocking point inline"},
+		},
+		Threads: []Thread{
+			{ID: "T1", IsResolved: true, Path: "a.go", Comments: []Comment{{ReviewID: "R_1"}}},
+			{ID: "T2", IsResolved: false, Path: "b.go", Comments: []Comment{{ReviewID: "R_other"}}},
+		},
+	}
+	input := buildClassifyInput(data, nil)
+	if len(input.Reviews) != 1 || len(input.Reviews[0].InlineThreads) != 1 {
+		t.Fatalf("expected the review to carry only its own thread, got %+v", input.Reviews)
+	}
+	th := input.Reviews[0].InlineThreads[0]
+	if th.ThreadID != "T1" || !th.IsResolved {
+		t.Errorf("unexpected inline thread %+v", th)
+	}
+
+	mock := &mockClassifier{output: &ClassifyOutput{
+		Reviews: []ClassifyOutputPRComment{{ID: "R_1", Category: "issue", IsResolved: true, Reason: "inline thread resolved"}},
+	}}
+	results, err := Analyze(context.Background(), data, mock, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range results {
+		if r.Type == "review" {
+			t.Errorf("expected the review to be resolved via its resolved inline thread, got %+v", r)
+		}
+	}
+}
+
+func TestReviewMatchesThreadsByAnyComment(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	data := &Data{
+		Reviews: []SubmittedReview{{ID: "R_1", DatabaseID: 101, Author: "alice", SubmittedAt: now, Body: "see my follow-up inline"}},
+		Threads: []Thread{
+			{ID: "T1", Comments: []Comment{{ReviewID: "R_other"}, {ReviewID: "R_1"}, {ReviewID: "R_1"}}},
+		},
+	}
+	input := buildClassifyInput(data, nil)
+	if len(input.Reviews[0].InlineThreads) != 1 {
+		t.Fatalf("expected the thread to be attached once, got %+v", input.Reviews[0].InlineThreads)
+	}
+}
+
+func TestReviewWithOpenInlineThreadStaysListed(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	data := &Data{
+		Reviews: []SubmittedReview{{ID: "R_1", DatabaseID: 101, Author: "alice", SubmittedAt: now, Body: "see inline"}},
+		Threads: []Thread{{ID: "T1", Comments: []Comment{{ReviewID: "R_1"}}}},
+	}
+	mock := &mockClassifier{output: &ClassifyOutput{
+		Reviews: []ClassifyOutputPRComment{{ID: "R_1", Category: "issue", IsResolved: false, Reason: "inline thread open"}},
+	}}
+	results, err := Analyze(context.Background(), data, mock, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reviews int
+	for _, r := range results {
+		if r.Type == "review" {
+			reviews++
+		}
+	}
+	if reviews != 1 {
+		t.Fatalf("expected the review to stay listed while its inline thread is open, got %+v", results)
+	}
+}

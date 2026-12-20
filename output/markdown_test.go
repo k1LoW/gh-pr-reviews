@@ -356,3 +356,38 @@ func TestRenderMarkdownWordWrap(t *testing.T) {
 		}
 	}
 }
+
+func TestRenderMarkdownReview(t *testing.T) {
+	results := []review.UnresolvedComment{
+		{
+			CommentID: 101,
+			Type:      "review",
+			Author:    "alice",
+			Body:      "Why is the cache disabled here?",
+			URL:       "https://github.com/example/pull/1#pullrequestreview-101",
+			Category:  "question",
+		},
+		{
+			CommentID: 1,
+			Type:      "comment",
+			Author:    "bob",
+			Body:      "PR comment",
+			URL:       "https://github.com/example/pull/1#issuecomment-1",
+			Category:  "suggestion",
+		},
+	}
+
+	var buf bytes.Buffer
+	RenderMarkdown(&buf, results, newTestOutput(), 80)
+	out := buf.String()
+
+	if !strings.Contains(out, "## PR Comments") {
+		t.Error("review bodies must be rendered under PR Comments")
+	}
+	if strings.Count(out, "[review]") != 1 {
+		t.Error("the [review] marker must be applied to the review body only")
+	}
+	if !strings.Contains(out, "pullrequestreview-101") {
+		t.Error("missing review URL")
+	}
+}

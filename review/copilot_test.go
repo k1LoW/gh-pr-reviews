@@ -19,6 +19,7 @@ func TestSplitClassifyInput(t *testing.T) {
 		},
 		PRComments: []ClassifyInputPRComment{{ID: "P1", Body: strings.Repeat("c", 40)}},
 		Suppressed: []ClassifyInputSuppressed{{ID: "S1", Path: "file.go", Line: &line, Body: strings.Repeat("d", 40)}},
+		Reviews:    []ClassifyInputReview{{ID: "R1", Body: strings.Repeat("e", 40)}},
 	}
 
 	chunks, err := splitClassifyInput(input, 250)
@@ -29,7 +30,7 @@ func TestSplitClassifyInput(t *testing.T) {
 		t.Fatalf("expected input to be split, got %d chunk(s)", len(chunks))
 	}
 
-	var threadIDs, commentIDs, suppressedIDs []string
+	var threadIDs, commentIDs, suppressedIDs, reviewIDs []string
 	for _, chunk := range chunks {
 		encoded, err := json.Marshal(chunk)
 		if err != nil {
@@ -47,6 +48,9 @@ func TestSplitClassifyInput(t *testing.T) {
 		for _, comment := range chunk.Suppressed {
 			suppressedIDs = append(suppressedIDs, comment.ID)
 		}
+		for _, r := range chunk.Reviews {
+			reviewIDs = append(reviewIDs, r.ID)
+		}
 	}
 	if got, want := strings.Join(threadIDs, ","), "T1,T2"; got != want {
 		t.Errorf("thread IDs = %q, want %q", got, want)
@@ -56,6 +60,9 @@ func TestSplitClassifyInput(t *testing.T) {
 	}
 	if got, want := strings.Join(suppressedIDs, ","), "S1"; got != want {
 		t.Errorf("suppressed IDs = %q, want %q", got, want)
+	}
+	if got, want := strings.Join(reviewIDs, ","), "R1"; got != want {
+		t.Errorf("review IDs = %q, want %q", got, want)
 	}
 }
 
@@ -270,4 +277,27 @@ func TestWaitUntilDone(t *testing.T) {
 			t.Fatalf("got %v, want context.Canceled", err)
 		}
 	})
+}
+
+func TestSplitClassifyInputSkipsOversizedReview(t *testing.T) {
+	input := &ClassifyInput{
+		PRComments: []ClassifyInputPRComment{{ID: "P1", Body: "small"}},
+		Reviews: []ClassifyInputReview{
+			{ID: "R_big", Replies: []ClassifyInputComment{{Body: strings.Repeat("x", 500)}}},
+			{ID: "R_ok", Body: "ok"},
+		},
+	}
+	chunks, err := splitClassifyInput(input, 300)
+	if err != nil {
+		t.Fatalf("an oversized review must not fail the whole request: %v", err)
+	}
+	var ids []string
+	for _, c := range chunks {
+		for _, r := range c.Reviews {
+			ids = append(ids, r.ID)
+		}
+	}
+	if strings.Join(ids, ",") != "R_ok" {
+		t.Errorf("review IDs = %v, want only R_ok", ids)
+	}
 }

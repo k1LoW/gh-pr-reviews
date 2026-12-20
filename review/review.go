@@ -3,6 +3,8 @@ package review
 import (
 	"context"
 	"fmt"
+	"regexp"
+	"strconv"
 	"time"
 )
 
@@ -16,6 +18,8 @@ type Comment struct {
 	URL        string    `json:"url"`
 	DiffHunk   string    `json:"diff_hunk,omitempty"`
 	CommitID   string    `json:"commit_id,omitempty"`
+	// ReviewID is the node ID of the review the comment was submitted with.
+	ReviewID string `json:"review_id,omitempty"`
 }
 
 // Thread represents an inline review thread.
@@ -59,6 +63,29 @@ type ClassifyInputPRComment struct {
 	CreatedAt string `json:"created_at"`
 }
 
+// ClassifyInputReviewThread is an inline thread that belongs to a review.
+// Its state comes from GitHub, so it is enough to tell whether the review
+// body only points at inline comments that have since been settled.
+type ClassifyInputReviewThread struct {
+	ThreadID   string `json:"thread_id"`
+	Path       string `json:"path,omitempty"`
+	Line       *int   `json:"line,omitempty"`
+	IsResolved bool   `json:"is_resolved"`
+}
+
+// ClassifyInputReview is a review summary body sent to the classifier. The PR
+// comments that link to the review are attached as replies because the review
+// has no thread of its own.
+type ClassifyInputReview struct {
+	ID            string                      `json:"id"`
+	URL           string                      `json:"url"`
+	Author        string                      `json:"author"`
+	Body          string                      `json:"body"`
+	CreatedAt     string                      `json:"created_at"`
+	Replies       []ClassifyInputComment      `json:"replies"`
+	InlineThreads []ClassifyInputReviewThread `json:"inline_threads"`
+}
+
 // ClassifyInputSuppressed is a Copilot suppressed comment entry sent to the classifier.
 type ClassifyInputSuppressed struct {
 	ID        string `json:"id"`
@@ -75,6 +102,11 @@ type ClassifyInput struct {
 	Threads    []ClassifyInputThread     `json:"threads"`
 	PRComments []ClassifyInputPRComment  `json:"pr_comments"`
 	Suppressed []ClassifyInputSuppressed `json:"suppressed_comments"`
+	Reviews    []ClassifyInputReview     `json:"reviews"`
+}
+
+func (in *ClassifyInput) isEmpty() bool {
+	return len(in.Threads) == 0 && len(in.PRComments) == 0 && len(in.Suppressed) == 0 && len(in.Reviews) == 0
 }
 
 // ClassifyOutputThread is a classified thread result.
@@ -106,6 +138,7 @@ type ClassifyOutput struct {
 	Threads    []ClassifyOutputThread     `json:"threads"`
 	PRComments []ClassifyOutputPRComment  `json:"pr_comments"`
 	Suppressed []ClassifyOutputSuppressed `json:"suppressed_comments"`
+	Reviews    []ClassifyOutputPRComment  `json:"reviews"`
 }
 
 // CommentClassifier classifies review comments.
@@ -144,11 +177,10 @@ type UnresolvedComment struct {
 func Analyze(ctx context.Context, data *Data, classifier CommentClassifier, showAll bool) ([]UnresolvedComment, error) {
 	suppressed := ExtractSuppressedComments(data.Reviews)
 
-	if len(data.Threads) == 0 && len(data.PRComments) == 0 && len(suppressed) == 0 {
+	input := buildClassifyInput(data, suppressed)
+	if len(data.Threads) == 0 && len(data.PRComments) == 0 && len(suppressed) == 0 && len(input.Reviews) == 0 {
 		return []UnresolvedComment{}, nil
 	}
-
-	input := buildClassifyInput(data, suppressed)
 
 	output, err := classifier.ClassifyAll(ctx, input)
 	if err != nil {
@@ -192,6 +224,35 @@ func buildClassifyInput(data *Data, suppressed []SuppressedComment) *ClassifyInp
 		})
 	}
 
+	for _, r := range humanReviews(data.Reviews) {
+		replies, threads := reviewContext(data, r)
+		cr := ClassifyInputReview{
+			ID:            r.ID,
+			URL:           r.URL,
+			Author:        r.Author,
+			Body:          r.Body,
+			CreatedAt:     r.SubmittedAt.Format(time.RFC3339),
+			Replies:       []ClassifyInputComment{},
+			InlineThreads: []ClassifyInputReviewThread{},
+		}
+		for _, c := range replies {
+			cr.Replies = append(cr.Replies, ClassifyInputComment{
+				Author:    c.Author,
+				Body:      c.Body,
+				CreatedAt: c.CreatedAt.Format(time.RFC3339),
+			})
+		}
+		for _, t := range threads {
+			cr.InlineThreads = append(cr.InlineThreads, ClassifyInputReviewThread{
+				ThreadID:   t.ID,
+				Path:       t.Path,
+				Line:       t.Line,
+				IsResolved: t.IsResolved,
+			})
+		}
+		input.Reviews = append(input.Reviews, cr)
+	}
+
 	for _, s := range suppressed {
 		// Outdated entries are forced resolved below, so classifying them would
 		// only inflate the single Copilot request.
@@ -210,6 +271,50 @@ func buildClassifyInput(data *Data, suppressed []SuppressedComment) *ClassifyInp
 	}
 
 	return input
+}
+
+// humanReviews returns the reviews whose summary body is feedback in its own
+// right. Copilot's summary is an overview of the inline comments it posted,
+// and its only actionable parts are parsed out as suppressed comments.
+func humanReviews(reviews []SubmittedReview) []SubmittedReview {
+	var out []SubmittedReview
+	for _, r := range reviews {
+		if isCopilotReviewer(r.Author) {
+			continue
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+// reviewContext returns what can answer a review body: the PR-level comments
+// that link to the review after it was submitted, and the inline threads that
+// were submitted with it. Matching by link in code keeps the classifier from
+// having to tell reviews apart by guesswork, and the replies travel with the
+// review so that splitting the request cannot separate them.
+func reviewContext(data *Data, r SubmittedReview) ([]Comment, []Thread) {
+	var replies []Comment
+	if r.DatabaseID != 0 {
+		re := regexp.MustCompile(`pullrequestreview-` + strconv.FormatInt(r.DatabaseID, 10) + `(?:\D|$)`)
+		for _, c := range data.PRComments {
+			if c.CreatedAt.Before(r.SubmittedAt) || !re.MatchString(c.Body) {
+				continue
+			}
+			replies = append(replies, c)
+		}
+	}
+	var threads []Thread
+	for _, t := range data.Threads {
+		// A review can also be submitted with a reply to an existing thread, so
+		// any comment of the thread may be the one that belongs to it.
+		for _, c := range t.Comments {
+			if c.ReviewID != "" && c.ReviewID == r.ID {
+				threads = append(threads, t)
+				break
+			}
+		}
+	}
+	return replies, threads
 }
 
 const defaultCategory = "informational"
@@ -248,6 +353,8 @@ const resolvedOnGitHubReason = "marked as resolved on GitHub"
 
 // unclassifiedReason explains why a suppressed comment the classifier did not
 // return a result for is reported as unresolved.
+const unansweredReason = "no PR comment links to this review and it has no inline threads, so nothing has answered it"
+
 const unclassifiedReason = "the classifier returned no result for this comment, so it is reported as unresolved"
 
 func buildResults(data *Data, suppressed []SuppressedComment, output *ClassifyOutput, showAll bool) []UnresolvedComment {
@@ -363,22 +470,60 @@ func buildResults(data *Data, suppressed []SuppressedComment, output *ClassifyOu
 		})
 	}
 
-	commentMap := make(map[string]*ClassifyOutputPRComment, len(output.PRComments))
-	for i := range output.PRComments {
-		commentMap[output.PRComments[i].ID] = &output.PRComments[i]
+	reviews := humanReviews(data.Reviews)
+	topLevel := make([]Comment, 0, len(reviews))
+	answerable := make(map[string]bool, len(reviews))
+	for _, r := range reviews {
+		replies, threads := reviewContext(data, r)
+		answerable[r.ID] = len(replies) > 0 || len(threads) > 0
+		topLevel = append(topLevel, Comment{
+			ID:         r.ID,
+			DatabaseID: r.DatabaseID,
+			Body:       r.Body,
+			Author:     r.Author,
+			URL:        r.URL,
+		})
+	}
+	// A review is only listed as handled on evidence, so it fails open like a
+	// suppressed comment. The classifier may also file it under pr_comments
+	// because both share a shape, so look there too.
+	reviewResults := append(append([]ClassifyOutputPRComment(nil), output.Reviews...), output.PRComments...)
+	results = appendTopLevel(results, "review", topLevel, reviewResults, showAll, answerable)
+	results = appendTopLevel(results, "comment", data.PRComments, output.PRComments, showAll, nil)
+
+	return results
+}
+
+// appendTopLevel appends results for comments that sit on the PR as a whole
+// rather than in a thread, such as review summary bodies and PR-level comments.
+func appendTopLevel(results []UnresolvedComment, typ string, comments []Comment, classified []ClassifyOutputPRComment, showAll bool, answerable map[string]bool) []UnresolvedComment {
+	// A non-nil answerable marks entries that must stay unresolved until
+	// something can have answered them, and that stay listed when unclassified.
+	failOpen := answerable != nil
+	classifiedMap := make(map[string]*ClassifyOutputPRComment, len(classified))
+	for i := range classified {
+		classifiedMap[classified[i].ID] = &classified[i]
 	}
 
-	for _, c := range data.PRComments {
-		classified, ok := commentMap[c.ID]
+	for _, c := range comments {
+		cl, ok := classifiedMap[c.ID]
 		resolved := false
 		category := defaultCategory
 		reason := ""
 		if ok {
-			category = normalizeCategory(classified.Category)
-			reason = classified.Reason
-			resolved = classified.IsResolved
+			category = normalizeCategory(cl.Category)
+			reason = cl.Reason
+			resolved = cl.IsResolved
+			resolved = normalizeResolved(category, resolved)
+			if failOpen && resolved && !normalizeResolved(category, false) && !answerable[c.ID] {
+				resolved = false
+				reason = unansweredReason
+			}
+		} else if failOpen {
+			reason = unclassifiedReason
+		} else {
+			resolved = normalizeResolved(category, resolved)
 		}
-		resolved = normalizeResolved(category, resolved)
 
 		if !showAll && resolved {
 			continue
@@ -386,7 +531,7 @@ func buildResults(data *Data, suppressed []SuppressedComment, output *ClassifyOu
 
 		results = append(results, UnresolvedComment{
 			CommentID: c.DatabaseID,
-			Type:      "comment",
+			Type:      typ,
 			Author:    c.Author,
 			Body:      c.Body,
 			URL:       c.URL,
@@ -395,6 +540,5 @@ func buildResults(data *Data, suppressed []SuppressedComment, output *ClassifyOu
 			Reason:    reason,
 		})
 	}
-
 	return results
 }

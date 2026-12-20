@@ -127,11 +127,11 @@ func renderComment(w io.Writer, c review.UnresolvedComment, p *termenv.Output, w
 	// Author.
 	author := p.String("@" + c.Author).Bold()
 
-	// Suppressed comments have no thread on GitHub, so mark them to make clear
-	// they cannot be replied to or resolved.
+	// Suppressed comments and review bodies have no thread on GitHub, so mark
+	// them to make clear they cannot be replied to or resolved.
 	origin := ""
-	if c.Type == "suppressed" {
-		origin = " " + p.String("[suppressed]").Faint().String()
+	if c.Type == "suppressed" || c.Type == "review" {
+		origin = " " + p.String("["+c.Type+"]").Faint().String()
 	}
 
 	fmt.Fprintf(w, "### %s %s%s — %s\n\n", cat, status, origin, author)

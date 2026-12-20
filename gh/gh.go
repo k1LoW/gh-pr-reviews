@@ -33,7 +33,11 @@ type threadCommentNode struct {
 	CreatedAt  time.Time
 	URL        string `graphql:"url"`
 	DiffHunk   string
-	Commit     struct {
+	// PullRequestReview is null for comments that were not made in a review.
+	PullRequestReview struct {
+		ID string
+	}
+	Commit struct {
 		Oid string
 	}
 }
@@ -113,6 +117,7 @@ type reviewsQuery struct {
 			Reviews struct {
 				Nodes []struct {
 					ID          string
+					DatabaseID  int64
 					Body        string
 					Author      struct{ Login string }
 					SubmittedAt *time.Time
@@ -228,6 +233,7 @@ func (c *Client) FetchReviews(ctx context.Context, owner, repo string, number in
 			}
 			data.Reviews = append(data.Reviews, review.SubmittedReview{
 				ID:          node.ID,
+				DatabaseID:  node.DatabaseID,
 				Body:        node.Body,
 				Author:      node.Author.Login,
 				SubmittedAt: *node.SubmittedAt,
@@ -280,5 +286,6 @@ func toComment(n threadCommentNode) review.Comment {
 		URL:        n.URL,
 		DiffHunk:   n.DiffHunk,
 		CommitID:   n.Commit.Oid,
+		ReviewID:   n.PullRequestReview.ID,
 	}
 }

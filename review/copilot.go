@@ -28,6 +28,9 @@ const minCopilotVersion = "1.0.128"
 // limit and split larger requests into multiple calls.
 const maxClassifyInputBytes = 100 * 1024
 
+// errEntryTooLarge reports a single entry that cannot fit in any request.
+var errEntryTooLarge = errors.New("a single review comment exceeds the classify input size limit")
+
 const systemPrompt = `You are a code review comment classifier. You analyze PR review comments and classify each one.
 
 IMPORTANT: Each thread contains a "comments" array listing the full conversation in chronological order. The first comment is the original review comment; subsequent comments are replies. You MUST read ALL comments in every thread before classifying. The conversation flow is critical for determining resolution status.
@@ -49,15 +52,18 @@ For each comment or thread, determine:
 
 3. **reason**: Brief explanation of your classification and resolution decision. When a thread has multiple comments, reference the relevant reply that influenced your decision.
 
-You will receive a JSON object with "threads" (inline review threads), "pr_comments" (top-level PR comments), and "suppressed_comments" (findings the reviewer listed in its review summary instead of posting inline).
+You will receive a JSON object with "threads" (inline review threads), "pr_comments" (top-level PR comments), "suppressed_comments" (findings the reviewer listed in its review summary instead of posting inline), and "reviews" (summary bodies of submitted reviews).
 
 Entries in "suppressed_comments" have no thread, so there are no replies to read. Classify them from the comment body and the attached "snippet" (when present) alone, and set is_resolved to false unless the body itself makes clear the concern no longer applies.
+
+Entries in "reviews" have no thread. Each one carries its own "replies" (PR-level comments that link to that review) and "inline_threads" (inline threads submitted with that review, with their GitHub state). Judge resolution only from those two fields of the same entry, never from "pr_comments". A review with no replies and no inline threads is unresolved, unless it is an approval or informational. A body that only points at its inline comments ("see inline") is not informational: give it the category of that inline feedback, since an informational review is always reported as resolved. Such a body is resolved once all of its inline_threads have is_resolved true, and unresolved while any has is_resolved false. Always return every review under "reviews", never under "pr_comments".
 
 Return a JSON object (no markdown fences) with the same structure, adding category, is_resolved, and reason fields:
 {
   "threads": [{"thread_id": "...", "category": "...", "is_resolved": true/false, "reason": "..."}],
   "pr_comments": [{"id": "...", "category": "...", "is_resolved": true/false, "reason": "..."}],
-  "suppressed_comments": [{"id": "...", "category": "...", "is_resolved": true/false, "reason": "..."}]
+  "suppressed_comments": [{"id": "...", "category": "...", "is_resolved": true/false, "reason": "..."}],
+  "reviews": [{"id": "...", "category": "...", "is_resolved": true/false, "reason": "..."}]
 }
 
 Return ONLY valid JSON. Do not wrap in markdown code fences.`
@@ -127,6 +133,7 @@ func (c *CopilotClassifier) ClassifyAll(ctx context.Context, input *ClassifyInpu
 		merged.Threads = append(merged.Threads, output.Threads...)
 		merged.PRComments = append(merged.PRComments, output.PRComments...)
 		merged.Suppressed = append(merged.Suppressed, output.Suppressed...)
+		merged.Reviews = append(merged.Reviews, output.Reviews...)
 	}
 
 	return merged, nil
@@ -143,7 +150,7 @@ func splitClassifyInput(input *ClassifyInput, maxBytes int) ([]*ClassifyInput, e
 	current := &ClassifyInput{}
 
 	flush := func() {
-		if len(current.Threads) == 0 && len(current.PRComments) == 0 && len(current.Suppressed) == 0 {
+		if current.isEmpty() {
 			return
 		}
 		chunks = append(chunks, current)
@@ -158,8 +165,8 @@ func splitClassifyInput(input *ClassifyInput, maxBytes int) ([]*ClassifyInput, e
 			return fmt.Errorf("failed to marshal classify input chunk: %w", err)
 		}
 		if len(encoded) > maxBytes {
-			if len(current.Threads) == 0 && len(current.PRComments) == 0 && len(current.Suppressed) == 0 {
-				return fmt.Errorf("a single review comment exceeds the classify input size limit of %d bytes", maxBytes)
+			if current.isEmpty() {
+				return fmt.Errorf("%w of %d bytes", errEntryTooLarge, maxBytes)
 			}
 			flush()
 			candidate = cloneClassifyInput(current)
@@ -169,7 +176,7 @@ func splitClassifyInput(input *ClassifyInput, maxBytes int) ([]*ClassifyInput, e
 				return fmt.Errorf("failed to marshal classify input chunk: %w", err)
 			}
 			if len(encoded) > maxBytes {
-				return fmt.Errorf("a single review comment exceeds the classify input size limit of %d bytes", maxBytes)
+				return fmt.Errorf("%w of %d bytes", errEntryTooLarge, maxBytes)
 			}
 		}
 		*current = *candidate
@@ -185,6 +192,21 @@ func splitClassifyInput(input *ClassifyInput, maxBytes int) ([]*ClassifyInput, e
 	for _, comment := range input.PRComments {
 		comment := comment
 		if err := tryAdd(func(chunk *ClassifyInput) { chunk.PRComments = append(chunk.PRComments, comment) }); err != nil {
+			return nil, err
+		}
+	}
+	// Replies to a review travel inside the review entry, so the order here
+	// does not decide which request answers it.
+	for _, r := range input.Reviews {
+		r := r
+		err := tryAdd(func(chunk *ClassifyInput) { chunk.Reviews = append(chunk.Reviews, r) })
+		// A review with many linked replies is indivisible. Leaving it out lets
+		// buildResults keep it listed as unclassified, whereas failing here would
+		// discard the results of every other entry.
+		if errors.Is(err, errEntryTooLarge) {
+			continue
+		}
+		if err != nil {
 			return nil, err
 		}
 	}
@@ -204,6 +226,7 @@ func cloneClassifyInput(input *ClassifyInput) *ClassifyInput {
 		Threads:    append([]ClassifyInputThread(nil), input.Threads...),
 		PRComments: append([]ClassifyInputPRComment(nil), input.PRComments...),
 		Suppressed: append([]ClassifyInputSuppressed(nil), input.Suppressed...),
+		Reviews:    append([]ClassifyInputReview(nil), input.Reviews...),
 	}
 }
 
