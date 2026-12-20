@@ -278,3 +278,26 @@ func TestWaitUntilDone(t *testing.T) {
 		}
 	})
 }
+
+func TestSplitClassifyInputSkipsOversizedReview(t *testing.T) {
+	input := &ClassifyInput{
+		PRComments: []ClassifyInputPRComment{{ID: "P1", Body: "small"}},
+		Reviews: []ClassifyInputReview{
+			{ID: "R_big", Replies: []ClassifyInputComment{{Body: strings.Repeat("x", 500)}}},
+			{ID: "R_ok", Body: "ok"},
+		},
+	}
+	chunks, err := splitClassifyInput(input, 300)
+	if err != nil {
+		t.Fatalf("an oversized review must not fail the whole request: %v", err)
+	}
+	var ids []string
+	for _, c := range chunks {
+		for _, r := range c.Reviews {
+			ids = append(ids, r.ID)
+		}
+	}
+	if strings.Join(ids, ",") != "R_ok" {
+		t.Errorf("review IDs = %v, want only R_ok", ids)
+	}
+}

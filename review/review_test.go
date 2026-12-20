@@ -553,3 +553,41 @@ func TestReviewCarriesItsInlineThreads(t *testing.T) {
 		}
 	}
 }
+
+func TestReviewMatchesThreadsByAnyComment(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	data := &Data{
+		Reviews: []SubmittedReview{{ID: "R_1", DatabaseID: 101, Author: "alice", SubmittedAt: now, Body: "see my follow-up inline"}},
+		Threads: []Thread{
+			{ID: "T1", Comments: []Comment{{ReviewID: "R_other"}, {ReviewID: "R_1"}, {ReviewID: "R_1"}}},
+		},
+	}
+	input := buildClassifyInput(data, nil)
+	if len(input.Reviews[0].InlineThreads) != 1 {
+		t.Fatalf("expected the thread to be attached once, got %+v", input.Reviews[0].InlineThreads)
+	}
+}
+
+func TestReviewWithOpenInlineThreadStaysListed(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	data := &Data{
+		Reviews: []SubmittedReview{{ID: "R_1", DatabaseID: 101, Author: "alice", SubmittedAt: now, Body: "see inline"}},
+		Threads: []Thread{{ID: "T1", Comments: []Comment{{ReviewID: "R_1"}}}},
+	}
+	mock := &mockClassifier{output: &ClassifyOutput{
+		Reviews: []ClassifyOutputPRComment{{ID: "R_1", Category: "issue", IsResolved: false, Reason: "inline thread open"}},
+	}}
+	results, err := Analyze(context.Background(), data, mock, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reviews int
+	for _, r := range results {
+		if r.Type == "review" {
+			reviews++
+		}
+	}
+	if reviews != 1 {
+		t.Fatalf("expected the review to stay listed while its inline thread is open, got %+v", results)
+	}
+}

@@ -305,8 +305,13 @@ func reviewContext(data *Data, r SubmittedReview) ([]Comment, []Thread) {
 	}
 	var threads []Thread
 	for _, t := range data.Threads {
-		if len(t.Comments) > 0 && t.Comments[0].ReviewID != "" && t.Comments[0].ReviewID == r.ID {
-			threads = append(threads, t)
+		// A review can also be submitted with a reply to an existing thread, so
+		// any comment of the thread may be the one that belongs to it.
+		for _, c := range t.Comments {
+			if c.ReviewID != "" && c.ReviewID == r.ID {
+				threads = append(threads, t)
+				break
+			}
 		}
 	}
 	return replies, threads
