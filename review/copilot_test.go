@@ -19,7 +19,7 @@ func TestSplitClassifyInput(t *testing.T) {
 		},
 		PRComments: []ClassifyInputPRComment{{ID: "P1", Body: strings.Repeat("c", 40)}},
 		Suppressed: []ClassifyInputSuppressed{{ID: "S1", Path: "file.go", Line: &line, Body: strings.Repeat("d", 40)}},
-		Reviews:    []ClassifyInputPRComment{{ID: "R1", Body: strings.Repeat("e", 40)}},
+		Reviews:    []ClassifyInputReview{{ID: "R1", Body: strings.Repeat("e", 40)}},
 	}
 
 	chunks, err := splitClassifyInput(input, 250)

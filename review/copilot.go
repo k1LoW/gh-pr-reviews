@@ -53,7 +53,7 @@ You will receive a JSON object with "threads" (inline review threads), "pr_comme
 
 Entries in "suppressed_comments" have no thread, so there are no replies to read. Classify them from the comment body and the attached "snippet" (when present) alone, and set is_resolved to false unless the body itself makes clear the concern no longer applies.
 
-Entries in "reviews" have no thread either. They are answered with PR-level comments, so treat a later entry in "pr_comments" that addresses the review body as a reply when determining resolution.
+Entries in "reviews" have no thread. Each one carries its own "replies" (PR-level comments that link to that review) and "inline_threads" (inline threads submitted with that review, with their GitHub state). Judge resolution only from those two fields of the same entry, never from "pr_comments". A review with no replies and no inline threads is unresolved, unless it is an approval or informational. When the body only points at its inline comments, it is resolved once all of its inline_threads have is_resolved true, and unresolved while any has is_resolved false. Always return every review under "reviews", never under "pr_comments".
 
 Return a JSON object (no markdown fences) with the same structure, adding category, is_resolved, and reason fields:
 {
@@ -192,8 +192,8 @@ func splitClassifyInput(input *ClassifyInput, maxBytes int) ([]*ClassifyInput, e
 			return nil, err
 		}
 	}
-	// Reviews follow the PR comments so that the replies to them more likely
-	// land in the same request.
+	// Replies to a review travel inside the review entry, so the order here
+	// does not decide which request answers it.
 	for _, r := range input.Reviews {
 		r := r
 		if err := tryAdd(func(chunk *ClassifyInput) { chunk.Reviews = append(chunk.Reviews, r) }); err != nil {
@@ -216,7 +216,7 @@ func cloneClassifyInput(input *ClassifyInput) *ClassifyInput {
 		Threads:    append([]ClassifyInputThread(nil), input.Threads...),
 		PRComments: append([]ClassifyInputPRComment(nil), input.PRComments...),
 		Suppressed: append([]ClassifyInputSuppressed(nil), input.Suppressed...),
-		Reviews:    append([]ClassifyInputPRComment(nil), input.Reviews...),
+		Reviews:    append([]ClassifyInputReview(nil), input.Reviews...),
 	}
 }
 

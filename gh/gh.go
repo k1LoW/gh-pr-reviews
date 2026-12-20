@@ -33,7 +33,11 @@ type threadCommentNode struct {
 	CreatedAt  time.Time
 	URL        string `graphql:"url"`
 	DiffHunk   string
-	Commit     struct {
+	// PullRequestReview is null for comments that were not made in a review.
+	PullRequestReview struct {
+		ID string
+	}
+	Commit struct {
 		Oid string
 	}
 }
@@ -282,5 +286,6 @@ func toComment(n threadCommentNode) review.Comment {
 		URL:        n.URL,
 		DiffHunk:   n.DiffHunk,
 		CommitID:   n.Commit.Oid,
+		ReviewID:   n.PullRequestReview.ID,
 	}
 }
